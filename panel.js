@@ -18,6 +18,8 @@ const speichernButton = document.getElementById('speichernButton');
 
 let letzterScan = null; // Ergebnis des letzten Scans (wird für die KI gebraucht)
 let regelKarten = []; // Karten der Regel-Befunde, damit die KI-Bewertung dort ergänzt werden kann
+let letzteKI = null; // Antwort der letzten KI-Analyse (für den Excel-Export)
+let letzterScreenshot = null; // Name und Adresse des zuletzt gesicherten Screenshots
 
 // ============================================================
 // Einstellungen: API-Key und Modell (nur in diesem Browser gespeichert)
@@ -90,6 +92,7 @@ async function scannen() {
     if (r.bannerGefunden) scan.bannerGefunden = true;
   }
   letzterScan = scan;
+  letzteKI = null; // neue Seite oder neuer Scan: alte KI-Ergebnisse gelten nicht mehr
 
   // 4. Anzeigen
   const adresse = new URL(tab.url);
@@ -148,9 +151,10 @@ kiButton.addEventListener('click', async () => {
     }
 
     // 3. Anfrage an die KI
-    kiStatus.textContent = 'KI-Analyse läuft … (meist 15–60 Sekunden)';
+    kiStatus.textContent = 'KI-Analyse läuft …';
     const antwort = await anfrageAnKI({ apiKey, modell, scan: letzterScan, screenshot });
     kiErgebnisAnzeigen(antwort);
+    letzteKI = antwort;
   } catch (fehler) {
     kiStatus.textContent = 'KI-Analyse fehlgeschlagen: ' + fehler.message;
   } finally {
@@ -175,9 +179,117 @@ screenshotButton.addEventListener('click', async () => {
   link.href = bild;
   link.download = name;
   link.click();
+  letzterScreenshot = { name, url: tab.url };
   screenshotButton.textContent = `Gesichert: ${name}`;
   setTimeout(() => (screenshotButton.textContent = 'Screenshot sichern'), 4000);
 });
+
+// ============================================================
+// Für Excel kopieren: alle Befunde als fertige Tabellenzeilen in die Zwischenablage
+// ============================================================
+const excelButton = document.getElementById('excelButton');
+const excelStatus = document.getElementById('excelStatus');
+
+excelButton.addEventListener('click', async () => {
+  if (!letzterScan) {
+    excelStatus.textContent = 'Bitte zuerst die Seite scannen.';
+    return;
+  }
+  const zeilen = excelZeilen();
+  if (zeilen.length === 0) {
+    excelStatus.textContent = 'Keine Befunde zum Kopieren.';
+    return;
+  }
+  // Jede Zeile: Werte durch Tabulator getrennt – so verteilt Excel sie beim Einfügen auf die Spalten
+  const text = zeilen.map((zeile) => zeile.map(zelle).join('\t')).join('\r\n');
+  await inZwischenablage(text);
+  excelStatus.textContent =
+    `${zeilen.length} Zeilen kopiert. In Excel in Spalte B der nächsten freien Zeile klicken und Strg + V drücken.` +
+    (letzteKI ? '' : ' (Noch ohne KI-Analyse – nur Regel-Befunde.)');
+});
+
+// Baut die Zeilen in genau der Reihenfolge der Spalten B bis U im Blatt „Erfassung“
+function excelZeilen() {
+  const scan = letzterScan;
+  const ki = letzteKI;
+  const datum = scan.zeit.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const uhrzeit = scan.zeit.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  // Nur der Hauptteil der Adresse, z. B. „www.zalando.de“ → „zalando.de“
+  const domain = new URL(scan.url).hostname.split('.').slice(-2).join('.');
+  const screenshot = letzterScreenshot && letzterScreenshot.url === scan.url ? letzterScreenshot.name : '';
+  const modell = ki ? ki.modell : '';
+  const prompt = ki ? `v${ki.promptVersion}` : ''; // „v“ davor, damit Excel „1.3“ nicht als Datum liest
+
+  // Bewertungen der Regel-Befunde durch die KI nach Nummer (R1, R2 …)
+  const bewertungen = {};
+  for (const b of ki?.ergebnis.bewertung_regeln || []) {
+    bewertungen[String(b.nr).toUpperCase()] = `${b.einschaetzung} – ${b.begruendung || ''}`;
+  }
+
+  const zeilen = [];
+  const zeile = (nr, quelle, werte) =>
+    zeilen.push([datum, uhrzeit, domain, scan.url, nr, quelle, ...werte, screenshot, modell, prompt]);
+
+  // Befunde aus den Regeln
+  scan.befunde.forEach((b, i) => {
+    const nr = `R${i + 1}`;
+    const beleg =
+      b.beleg ||
+      [
+        b.zustimmen && `Zustimmen: ${b.zustimmen}`,
+        b.zustimmen && `Ablehnen: ${b.ablehnen || '– nicht auf erster Ebene –'}`,
+        b.abo && `Abo: ${b.abo}`,
+        b.einstellungen && `Einstellungen: ${b.einstellungen}`
+      ]
+        .filter(Boolean)
+        .join(' | ');
+    const gezaehlt = b.status === 'Befund' || b.status === 'Grenzfall';
+    zeile(nr, 'Regel', [
+      b.typ, b.status, b.kontext,
+      [...(b.merkmale || []), ...(b.hinweise || [])].join('; '),
+      b.designmerkmale, beleg,
+      gezaehlt ? b.mechanismus : '', gezaehlt ? b.nebenmechanismus : '',
+      '', '', bewertungen[nr] || ''
+    ]);
+  });
+
+  // Befunde der KI
+  (ki?.ergebnis.befunde || []).forEach((b, i) => {
+    zeile(`K${i + 1}`, 'KI', [
+      b.typ, b.status, b.kontext, (b.merkmale || []).join('; '), b.designmerkmale, b.beleg,
+      b.mechanismus, b.nebenmechanismus, b.konfidenz, b.begruendung, ''
+    ]);
+  });
+
+  // Hinweise auf Typen über mehrere Schritte
+  (ki?.ergebnis.hinweise_mehrschritt || []).forEach((h, i) => {
+    zeile(`H${i + 1}`, 'KI', [
+      h.typ, 'Hinweis', h.kontext, '', '', h.beleg, '', '', '',
+      `${h.beobachtung || ''} – Bitte prüfen: ${h.pruefen || ''}`, ''
+    ]);
+  });
+  return zeilen;
+}
+
+// Macht einen Wert „Excel-sicher“: keine Tabulatoren oder Zeilenumbrüche, Anführungszeichen verdoppelt
+function zelle(wert) {
+  const text = String(wert ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+async function inZwischenablage(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    // Ersatzweg, falls der Browser die moderne Zwischenablage hier nicht erlaubt
+    const feld = document.createElement('textarea');
+    feld.value = text;
+    document.body.appendChild(feld);
+    feld.select();
+    document.execCommand('copy');
+    feld.remove();
+  }
+}
 
 // Blendet die Markierungen auf der Seite aus (false) oder wieder ein (true)
 async function markierungenZeigen(tabId, sichtbar) {
@@ -208,7 +320,7 @@ function kiErgebnisAnzeigen(antwort) {
   kiListe.textContent = '';
   const befunde = ki.befunde || [];
   if (befunde.length === 0) {
-    kiListe.textContent = 'Die KI hat keine Dark Patterns der fünf Typen gefunden.';
+    kiListe.textContent = 'Die KI hat keine Dark Patterns der elf Typen gefunden.';
   }
   befunde.forEach((befund, i) => kiListe.appendChild(befundKarteErstellen(befund, `K${i + 1}`, 'KI')));
 
@@ -222,9 +334,12 @@ function kiErgebnisAnzeigen(antwort) {
     const zeile = document.createElement('div');
     zeile.className = 'ki-bewertung';
     zeile.style.cssText = 'margin-top:6px;padding-top:6px;border-top:1px dashed #ccc;color:#2457c5;';
-    zeile.textContent = `KI: ${bewertung.einschaetzung} – ${bewertung.begruendung || ''}`;
+    zeile.append(fett('KI-Bewertung: '), `${bewertung.einschaetzung} – ${bewertung.begruendung || ''}`);
     karte.appendChild(zeile);
   }
+
+  // Hinweise auf Typen über mehrere Schritte (gelb) – keine Befunde, nur zum Nachprüfen
+  (ki.hinweise_mehrschritt || []).forEach((hinweis, i) => kiListe.appendChild(hinweisKarteErstellen(hinweis, `H${i + 1}`)));
 
   // Weitere Beobachtungen und Grenzen der Analyse
   for (const [bezeichnung, text] of [
@@ -234,7 +349,7 @@ function kiErgebnisAnzeigen(antwort) {
     if (!text) continue;
     const absatz = document.createElement('p');
     absatz.style.cssText = 'font-size:12px;background:#eef3fd;padding:6px;border-radius:4px;';
-    absatz.textContent = `${bezeichnung}: ${text}`;
+    absatz.append(fett(`${bezeichnung}: `), text);
     kiListe.appendChild(absatz);
   }
 }
@@ -254,6 +369,7 @@ function befundKarteErstellen(befund, nummer, quelle) {
     'border-radius:4px;padding:8px;margin-bottom:8px;font-size:13px;';
 
   const titel = document.createElement('strong');
+  titel.style.cssText = 'display:block;margin-bottom:4px;';
   titel.textContent = `${nummer} · ${befund.status}: ${befund.typ} · ${befund.kontext || ''}`;
   karte.appendChild(titel);
 
@@ -270,20 +386,22 @@ function befundKarteErstellen(befund, nummer, quelle) {
         ? befund.mechanismus + (befund.nebenmechanismus ? ` (Neben: ${befund.nebenmechanismus})` : '')
         : null
     ],
-    ['Konfidenz', befund.konfidenz],
+    ['Selbsteinschätzung KI', befund.konfidenz],
     ['Begründung', befund.begruendung],
     ['Quelle', befund.eingebettet ? `eingebettet von ${befund.quelle}` : null]
   ];
   for (const [bezeichnung, wert] of zeilen) {
     if (!wert) continue;
-    const zeile = document.createElement('div');
-    zeile.textContent = `${bezeichnung}: ${wert}`;
-    karte.appendChild(zeile);
+    karte.appendChild(zeileErstellen(bezeichnung, wert));
   }
 
   const hinweise = [...(befund.merkmale || []), ...(befund.hinweise || [])];
   if (befund.status === 'kein Befund') hinweise.push('Optionen gleichwertig gestaltet – keines der vier Merkmale erfüllt');
   if (hinweise.length) {
+    const ueberschrift = document.createElement('div');
+    ueberschrift.style.marginTop = '4px';
+    ueberschrift.appendChild(fett(quelle === 'KI' ? 'Erkennungsmerkmale:' : 'Erkennungsmerkmale und Hinweise:'));
+    karte.appendChild(ueberschrift);
     const merkmalListe = document.createElement('ul');
     merkmalListe.style.cssText = 'margin:4px 0 0;padding-left:18px;';
     for (const hinweis of hinweise) {
@@ -294,6 +412,41 @@ function befundKarteErstellen(befund, nummer, quelle) {
     karte.appendChild(merkmalListe);
   }
   return karte;
+}
+
+// Baut eine gelbe Karte für einen Hinweis auf einen Typ über mehrere Schritte
+function hinweisKarteErstellen(hinweis, nummer) {
+  const karte = document.createElement('div');
+  karte.style.cssText =
+    'border:1px solid #e6d27a;border-left:4px solid #e0b400;background:#fffbe6;' +
+    'border-radius:4px;padding:8px;margin-bottom:8px;font-size:13px;';
+  const titel = document.createElement('strong');
+  titel.style.cssText = 'display:block;margin-bottom:4px;';
+  titel.textContent = `${nummer} · Hinweis zum Prüfen: ${hinweis.typ} · ${hinweis.kontext || ''}`;
+  karte.appendChild(titel);
+  for (const [bezeichnung, wert] of [
+    ['Beleg', hinweis.beleg],
+    ['Beobachtung', hinweis.beobachtung],
+    ['Bitte prüfen', hinweis.pruefen]
+  ]) {
+    if (wert) karte.appendChild(zeileErstellen(bezeichnung, wert));
+  }
+  return karte;
+}
+
+// Eine Zeile „Überschrift: Text“ mit fetter Überschrift
+function zeileErstellen(bezeichnung, wert) {
+  const zeile = document.createElement('div');
+  zeile.style.marginTop = '2px';
+  zeile.append(fett(`${bezeichnung}: `), String(wert));
+  return zeile;
+}
+
+// Ein fett gedrucktes Textstück
+function fett(text) {
+  const b = document.createElement('b');
+  b.textContent = text;
+  return b;
 }
 
 // Baut einen Listeneintrag für ein Bedienelement

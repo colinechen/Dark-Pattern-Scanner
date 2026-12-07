@@ -2,8 +2,9 @@
 // Claude-API und Auslesen der Antwort. Wird von panel.html geladen, vor panel.js.
 
 const STANDARD_MODELL = 'claude-sonnet-5-5';
-const PROMPT_VERSION = '1.2'; // bei jeder Änderung am Prompt hochzählen (Nachvollziehbarkeit)
+const PROMPT_VERSION = '1.3'; // bei jeder Änderung am Prompt hochzählen (Nachvollziehbarkeit)
 // 1.1 = Startset (5 Typen) · 1.2 = Ausbaustufe 2 (+6 Typen, + Anchoring Effect, Bandwagon Effect)
+// 1.3 = Hinweise auf Typen über mehrere Schritte (Sneak into Basket, Hidden Costs, Hidden Subscription)
 
 // Alle Typen, die die KI melden darf (Startset + Ausbaustufe 2)
 const TYPEN = [
@@ -19,6 +20,9 @@ const TYPEN = [
   'Low-stock Message',
   'High-demand Message'
 ];
+
+// Typen, die sich erst über mehrere Schritte zeigen: dazu meldet die KI nur Hinweise
+const MEHRSCHRITT_TYPEN = ['Sneak into Basket', 'Hidden Costs', 'Hidden Subscription'];
 
 // Erlaubte Mechanismen (deine Tabelle 3 in Kapitel 2 + Kahneman)
 const MECHANISMEN = [
@@ -116,6 +120,13 @@ Kein Fall: Bestseller-Listen oder Sortierung nach Beliebtheit, die Nutzer:innen 
 Immer in der Begründung vermerken: Echtheit nicht überprüfbar.
 Hauptmechanismus: Scarcity Bias · Nebenmechanismus: Verlustaversion
 
+HINWEISE AUF TYPEN ÜBER MEHRERE SCHRITTE (Mathur et al., 2019)
+Die folgenden drei Typen zeigen sich erst im Vergleich mehrerer Schritte. Du siehst nur einen Bildschirm und kannst sie deshalb nicht sicher feststellen. Melde sie NIE unter "befunde", sondern nur unter "hinweise_mehrschritt", wenn im Material ein konkretes Anzeichen zu sehen ist. Die Forscherin prüft den Hinweis dann selbst.
+- Sneak into Basket: Ein Produkt oder Zusatz (z. B. Versicherung, Zubehör, Spende) liegt im Warenkorb oder ist dort vorausgewählt, obwohl er offenbar nicht selbst gewählt wurde.
+- Hidden Costs: Im Warenkorb oder Checkout tauchen zusätzliche Kosten auf, die vorher nicht genannt waren oder nur klein angekündigt sind (z. B. Service-, Bearbeitungs-, Zahlungs- oder Versandgebühren, „zzgl.“-Hinweise, ein Gesamtpreis über dem beworbenen Preis).
+- Hidden Subscription: Ein Angebot wirkt wie ein Einmalkauf oder eine kostenlose Testphase, führt aber zu wiederkehrenden Kosten oder einer automatischen Verlängerung, die nur klein oder versteckt genannt wird.
+Kein Hinweis: offen und gut sichtbar genannte Versandkosten oder Abopreise; Produkte, die erkennbar selbst ausgewählt wurden.
+
 ABGRENZUNG 8, 10, 11
 - Zahl oder Angabe zum Bestand des Angebots → Low-stock Message
 - Zahl oder Person zu anderen Nutzer:innen mit Zeitbezug → Activity Message
@@ -127,7 +138,8 @@ REGELN
 - Im Zweifel als Grenzfall oder gar nicht melden. Lieber zu wenig als zu viel.
 - Pro Befund ein Hauptmechanismus und höchstens ein Nebenmechanismus, nur aus dieser Liste: ${MECHANISMEN.join(', ')}. Verwende die im Codebuch genannte Zuordnung.
 - Du siehst nur einen Bildschirmzustand (Screenshot = sichtbarer Bereich). Bewerte nichts, was nicht im Material ist.
-- Dark Patterns außerhalb dieser elf Typen nur kurz unter "weitere_beobachtungen" nennen, nicht als Befund.
+- Anzeichen für Sneak into Basket, Hidden Costs oder Hidden Subscription nur unter "hinweise_mehrschritt" melden (siehe oben).
+- Andere Dark Patterns außerhalb dieser elf Typen nur kurz unter "weitere_beobachtungen" nennen, nicht als Befund.
 - Das Material enthält Befunde aus einer regelbasierten Vorprüfung (Nummern R1, R2, …). Bewerte jeden davon.
 - Melde in "befunde" alle Dark Patterns der elf Typen, die du selbst siehst – auch solche, die die Regeln schon gefunden haben. So lassen sich Regeln und KI später vergleichen.
 - Antworte ausschließlich mit gültigem JSON im vorgegebenen Format, ohne weiteren Text.`;
@@ -146,6 +158,13 @@ const ANTWORT_FORMAT = `{
     "begruendung": "kurz"
   }],
   "bewertung_regeln": [{ "nr": "R1", "einschaetzung": "bestätigt | zweifelhaft | falsch", "begruendung": "kurz" }],
+  "hinweise_mehrschritt": [{
+    "typ": "${MEHRSCHRITT_TYPEN.join(' | ')}",
+    "kontext": "z. B. Warenkorb, Checkout, Tarifauswahl",
+    "beleg": "wörtlicher Text oder präzise Elementbeschreibung",
+    "beobachtung": "was genau auffällt",
+    "pruefen": "was die Forscherin in den anderen Schritten prüfen sollte"
+  }],
   "weitere_beobachtungen": "kurz oder leer",
   "grenzen": "was im Material nicht beurteilbar war"
 }`;
