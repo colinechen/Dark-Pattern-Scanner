@@ -33,8 +33,12 @@
   // --- Countdown / Limited-time Message (Codebuch Abschnitt 4) ---
   // Uhrzeit-ähnliche Zahlen wie 00:14:59 oder 14:59 (Kandidaten für einen Timer)
   const TIMER = /\b\d{1,2}\s?:\s?\d{2}(\s?:\s?\d{2})?\b|\b\d+\s?(std|h)\.?\s?\d+\s?(min|m)\b/i;
+  // Visual Interference, Merkmal 2: ab welchem Unterschied gilt Zustimmen als stärker hervorgehoben?
+  // 0,10 entspricht etwa Hellgrau (#e3e3e3) gegenüber Weiß; Gelb gegenüber Weiß liegt bei etwa 0,5.
+  const HERVORHEBUNG_SCHWELLE = 0.1;
+  const HERVORHEBUNG_GRENZFALL = 0.05; // darunter kein Unterschied, dazwischen Grenzfall
   // Vage Zeitdruck-Formulierungen ohne konkrete Frist
-  const ZEITDRUCK = /nur (noch )?heute|nur für kurze zeit|endet bald|läuft bald ab|letzte chance|zeitlich begrenzt|nur noch kurz|angebot endet|endet in|limited time|ends soon|last chance|today only|ends in|while it lasts/i;
+  const ZEITDRUCK = /befristet|angebot des tages|tagesangebot|blitzangebot|nur (noch )?heute|nur für kurze zeit|endet bald|läuft bald ab|letzte chance|zeitlich begrenzt|nur noch kurz|angebot endet|endet in|limited time|ends soon|last chance|today only|ends in|while it lasts/i;
   // Abgrenzung: konkretes Datum (z. B. „bis 30.11.“ oder „bis 30. November“)
   const KONKRETES_DATUM = /\b\d{1,2}\.\s?\d{1,2}\.(\d{2,4})?|\b\d{1,2}\.\s?(januar|februar|märz|april|mai|juni|juli|august|september|oktober|november|dezember)/i;
   // Abgrenzung: Liefer-Countdowns
@@ -108,6 +112,13 @@
 
   // Legt eine (teilweise durchsichtige) Farbe über die Umgebungsfarbe:
   // So sieht die Farbe für das Auge tatsächlich aus.
+  // Wie stark hebt sich eine Füllfarbe von der Umgebung ab? 0 = gar nicht, 1 = Schwarz auf Weiß.
+  // Berücksichtigt Helligkeit UND Farbe (Gelb auf Weiß hebt sich ab, obwohl beide hell sind).
+  function abhebung(farbe, umgebung) {
+    const abstand = Math.hypot(farbe[0] - umgebung[0], farbe[1] - umgebung[1], farbe[2] - umgebung[2]);
+    return abstand / Math.hypot(255, 255, 255);
+  }
+
   function mischen(oben, unten) {
     const d = oben[3];
     return [0, 1, 2].map((i) => Math.round(oben[i] * d + unten[i] * (1 - d))).concat(1);
@@ -164,11 +175,12 @@
           gefuellt,
           umrandet,
           hintergrund: `rgb(${effektiv[0]}, ${effektiv[1]}, ${effektiv[2]})`,
-          helligkeit: helligkeit(effektiv)
+          helligkeit: helligkeit(effektiv),
+          abhebung: gefuellt ? abhebung(effektiv, umgebung) : 0
         };
       }
     }
-    return { gefuellt: false, umrandet: false, hintergrund: 'transparent', helligkeit: helligkeit(umgebung) };
+    return { gefuellt: false, umrandet: false, hintergrund: 'transparent', helligkeit: helligkeit(umgebung), abhebung: 0 };
   }
 
   // Text, der direkt in einem Element steht (ohne den Text seiner Unterelemente)
@@ -225,13 +237,21 @@
     markierung.etikett.remove();
   }
   window.__dpMarkierungen = [];
+  // Ziele für „Auf der Seite zeigen“: jede Markierung bekommt eine Kennung, über die das Panel sie wiederfindet
+  window.__dpZiele = {};
+  const scanKennung = Math.random().toString(36).slice(2, 7);
+  let zielNummer = 0;
 
+  // Markiert ein Element und gibt seine Kennung zurück
   function markieren(el, beschriftung, farbe, gestrichelt) {
     const rahmen = el.getBoundingClientRect();
     const etikett = document.createElement('div');
     etikett.textContent = beschriftung;
     etikett.style.cssText =
-      `position:absolute;left:${rahmen.left + scrollX}px;top:${Math.max(0, rahmen.top + scrollY - 20)}px;` +
+      // Gestrichelte Markierungen (die Vergleichsoption) bekommen ihr Etikett UNTER dem Element,
+      // damit es nicht das Etikett der danebenliegenden Option überdeckt
+      `position:absolute;left:${rahmen.left + scrollX}px;` +
+      `top:${gestrichelt ? rahmen.bottom + scrollY + 2 : Math.max(0, rahmen.top + scrollY - 20)}px;` +
       `background:${farbe};color:#fff;font:bold 11px/18px sans-serif;padding:0 6px;` +
       'border-radius:3px;z-index:2147483647;pointer-events:none;';
     document.body.appendChild(etikett);
@@ -240,6 +260,9 @@
     // vor dem Screenshot für die KI kurz ausblenden kann
     window.__dpMarkierungen.push({ element: el, alterRahmen: el.style.outline, neuerRahmen, etikett });
     el.style.outline = neuerRahmen;
+    const kennung = `${scanKennung}-${++zielNummer}`;
+    window.__dpZiele[kennung] = el;
+    return kennung;
   }
 
   // ============================================================
@@ -279,6 +302,7 @@
         hoehe: Math.round(rahmen.height),
         hintergrund: aussehen.hintergrund,
         helligkeit: aussehen.helligkeit,
+        abhebung: Math.round(aussehen.abhebung * 100) / 100,
         schriftgroesse: stil.fontSize,
         quelle: location.hostname,
         eingebettet: window !== window.top
@@ -409,9 +433,15 @@
       if (z.wirktWie === 'Button' && a.wirktWie === 'Text') {
         merkmale.push(`(1) Zustimmen wirkt wie Button, ${name} wie Text`);
       }
-      // Merkmal 2: nur eine Option farbig gefüllt
-      if (z.gefuellt && !a.gefuellt) {
-        merkmale.push('(2) Nur Zustimmen ist farbig gefüllt');
+      // Merkmal 2: Zustimmen ist durch die Füllung deutlich stärker hervorgehoben
+      // (Codebuch: jede sichtbar stärkere Hervorhebung zählt, z. B. Gelb gegenüber Weiß
+      // oder Dunkelgrau gegenüber Weiß). Gemessen als Unterschied der Abhebung von der Umgebung.
+      const unterschied = z.abhebung - a.abhebung;
+      if (unterschied >= HERVORHEBUNG_SCHWELLE) {
+        merkmale.push(
+          `(2) Zustimmen ist durch die Füllung deutlich stärker hervorgehoben als ${name} ` +
+            `(Abhebung ${z.abhebung.toFixed(2)} gegenüber ${a.abhebung.toFixed(2)})`
+        );
       }
       // Merkmal 3: mindestens doppelt so groß
       const verhaeltnis = (z.breite * z.hoehe) / Math.max(1, a.breite * a.hoehe);
@@ -424,10 +454,12 @@
       if (altRahmen.top > innerHeight && zustimmenRahmen.top < innerHeight) {
         merkmale.push(`(4) ${name} ist erst nach Scrollen sichtbar`);
       }
-      // Grenzfall: starker Kontrastunterschied (im Codebuch noch nicht entschieden)
-      if (merkmale.length === 0 && z.gefuellt && a.gefuellt && Math.abs(z.helligkeit - a.helligkeit) >= 0.5) {
+      // Grenzfall: leichter, aber erkennbarer Unterschied unterhalb der Schwelle
+      if (merkmale.length === 0 && unterschied >= HERVORHEBUNG_GRENZFALL) {
         grenzfall = true;
-        hinweise.push(`Starker Kontrastunterschied zwischen Zustimmen und ${name} (Kontrast ist im Codebuch noch kein Merkmal)`);
+        hinweise.push(
+          `Zustimmen ist etwas stärker hervorgehoben als ${name} (Abhebung ${z.abhebung.toFixed(2)} gegenüber ${a.abhebung.toFixed(2)}, unter der Schwelle ${HERVORHEBUNG_SCHWELLE})`
+        );
       }
     }
 
@@ -443,8 +475,9 @@
     const status = merkmale.length > 0 ? 'Befund' : grenzfall ? 'Grenzfall' : 'kein Befund';
 
     const farbe = status === 'Befund' ? '#e5007d' : '#e08a00';
+    let ziel = null;
     if (status !== 'kein Befund') {
-      markieren(zustimmen.el, status === 'Befund' ? 'DP: Visual Interference' : 'Grenzfall: Visual Interference', farbe, false);
+      ziel = markieren(zustimmen.el, status === 'Befund' ? 'DP: Visual Interference' : 'Grenzfall: Visual Interference', farbe, false);
       if (alternative) markieren(alternative.el, name, farbe, true);
     }
 
@@ -454,6 +487,7 @@
       status,
       merkmale,
       hinweise,
+      ziel,
       zustimmen: zustimmen.daten.text,
       ablehnen: ablehnen ? ablehnen.daten.text : null,
       abo: bezahlen ? bezahlen.daten.text : null,
@@ -488,8 +522,9 @@
     schonGemeldet.add(text);
 
     const imBanner = banner.some((b) => liegtIn(b, el));
-    markieren(sichtbaresElement, 'DP: Preselection', '#e5007d', false);
+    const ziel = markieren(sichtbaresElement, 'DP: Preselection', '#e5007d', false);
     befunde.push({
+      ziel,
       typ: 'Preselection',
       kontext: imBanner ? 'Cookie-Banner' : seitenKontext(),
       status: 'Befund',
@@ -522,7 +557,27 @@
   // Kurz warten und prüfen, welche Uhrzeiten sich verändert haben: Das sind laufende Timer.
   if (timerKandidaten.length > 0) await new Promise((fertig) => setTimeout(fertig, 1500));
 
-  let anzahlTimer = 0;
+  // Gleiche Hinweise werden zu EINEM Befund zusammengefasst (z. B. 20× „Befristetes Angebot“).
+  // Alle Stellen werden auf der Seite markiert, im Panel erscheint aber nur eine Karte mit der Anzahl.
+  const gruppen = new Map(); // Schlüssel → Befund
+  const MAX_GRUPPEN = 8; // höchstens 8 verschiedene Formulierungen pro Art
+  const MAX_MARKIERUNGEN = 30; // höchstens 30 markierte Stellen pro Befund
+
+  function gruppieren(schluessel, el, beschriftung, befundErstellen) {
+    const vorhanden = gruppen.get(schluessel);
+    if (vorhanden) {
+      vorhanden.anzahl++;
+      if (vorhanden.anzahl <= MAX_MARKIERUNGEN) markieren(el, beschriftung, '#e5007d', false);
+      return;
+    }
+    if ([...gruppen.keys()].filter((k) => k.startsWith(schluessel.split(':')[0])).length >= MAX_GRUPPEN) return;
+    const befund = befundErstellen();
+    befund.ziel = markieren(el, beschriftung, '#e5007d', false);
+    befund.anzahl = 1;
+    gruppen.set(schluessel, befund);
+    befunde.push(befund);
+  }
+
   const gefundeneTimer = [];
   for (const { el, vorher } of timerKandidaten) {
     if (el.innerText === vorher || !istSichtbar(el)) continue; // unverändert = normale Uhrzeit
@@ -534,8 +589,9 @@
       .map((t) => t.replace(/\s+/g, ' ').trim())
       .find((t) => t && t.length <= 40) || '';
     const beleg = umgebung.length > el.innerText.length + 3 ? umgebung : `${davor} ${el.innerText}`.trim();
-    markieren(el, 'DP: Countdown', '#e5007d', false);
-    befunde.push({
+    // Timer mit gleicher Beschriftung („Endet in“) gehören zu einer Gruppe – die Zeiten selbst sind ja verschieden
+    const schluessel = 'timer:' + (davor.replace(/[\d:]/g, '').trim().toLowerCase() || 'ohne beschriftung');
+    gruppieren(schluessel, el, 'DP: Countdown', () => ({
       typ: 'Countdown / Limited-time',
       kontext: seitenKontext(),
       status: 'Befund',
@@ -546,21 +602,25 @@
       nebenmechanismus: 'Verlustaversion',
       quelle: location.hostname,
       eingebettet: window !== window.top
-    });
-    if (++anzahlTimer >= 5) break;
+    }));
   }
 
-  let anzahlZeitdruck = 0;
   for (const el of zeitdruckKandidaten) {
     if (!istSichtbar(el)) continue;
     const umgebung = umgebungsText(el);
-    if (KONKRETES_DATUM.test(umgebung) || LIEFERUNG.test(umgebung)) continue; // Abgrenzung
-    // Gehört der Text zu einem schon gefundenen Timer („Angebot endet in 00:14:59“)? Dann nicht doppelt zählen.
+    // Abgrenzung nur am Text des Elements selbst prüfen – sonst würde z. B. eine Lieferangabe
+    // an anderer Stelle derselben Produktkarte den Hinweis fälschlich ausschließen
+    const nah = (el.innerText || '').slice(0, 200);
+    if (KONKRETES_DATUM.test(nah) || LIEFERUNG.test(nah)) continue;
     const eltern = el.parentElement;
+    // Gehört der Text zu einem schon gefundenen Timer („Angebot endet in 00:14:59“)? Dann nicht doppelt zählen.
     const behaelter = eltern && (eltern.innerText || '').length <= 300 ? eltern : el;
     if (gefundeneTimer.some((timer) => liegtIn(behaelter, timer))) continue;
-    markieren(el, 'DP: Limited-time Message', '#e5007d', false);
-    befunde.push({
+    // Gruppiert wird nach der Zeitdruck-Formulierung selbst („nur für kurze Zeit“), nicht nach dem ganzen
+    // Text – sonst würden Preise oder Produktnamen im selben Element gleiche Hinweise trennen
+    const treffer = (el.innerText || eigenerText(el)).match(ZEITDRUCK);
+    const schluessel = 'text:' + (treffer ? treffer[0] : eigenerText(el)).replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 60);
+    gruppieren(schluessel, el, 'DP: Limited-time Message', () => ({
       typ: 'Countdown / Limited-time',
       kontext: seitenKontext(),
       status: 'Befund',
@@ -571,8 +631,16 @@
       nebenmechanismus: 'Verlustaversion',
       quelle: location.hostname,
       eingebettet: window !== window.top
-    });
-    if (++anzahlZeitdruck >= 5) break;
+    }));
+  }
+
+  // Anzahl gleicher Stellen als Merkmal festhalten (erscheint im Panel und in Excel)
+  for (const befund of gruppen.values()) {
+    if (befund.anzahl > 1) {
+      befund.merkmale.push(
+        `${befund.anzahl}× auf dieser Seite` + (befund.anzahl > MAX_MARKIERUNGEN ? ` (die ersten ${MAX_MARKIERUNGEN} markiert)` : ' (alle markiert)')
+      );
+    }
   }
 
   // ============================================================

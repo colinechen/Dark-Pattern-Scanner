@@ -2,9 +2,11 @@
 // Claude-API und Auslesen der Antwort. Wird von panel.html geladen, vor panel.js.
 
 const STANDARD_MODELL = 'claude-sonnet-5-5';
-const PROMPT_VERSION = '1.3'; // bei jeder Änderung am Prompt hochzählen (Nachvollziehbarkeit)
+const PROMPT_VERSION = '1.5'; // bei jeder Änderung am Prompt hochzählen (Nachvollziehbarkeit)
 // 1.1 = Startset (5 Typen) · 1.2 = Ausbaustufe 2 (+6 Typen, + Anchoring Effect, Bandwagon Effect)
 // 1.3 = Hinweise auf Typen über mehrere Schritte (Sneak into Basket, Hidden Costs, Hidden Subscription)
+// 1.4 = zusätzlich „element_text“, damit das Panel die Stelle auf der Seite zeigen kann
+// 1.5 = Visual Interference Merkmal 2: jede deutlich stärkere Hervorhebung durch Füllung; ganze Seite als Einheit
 
 // Alle Typen, die die KI melden darf (Startset + Ausbaustufe 2)
 const TYPEN = [
@@ -52,7 +54,7 @@ Hauptmechanismus: Default Effect
 
 2. Visual Interference (Mathur et al., 2019; vgl. Art. 25 Abs. 3 lit. a DSA)
 Definition: Die Gestaltung lenkt die Aufmerksamkeit auf eine Option, die dem Anbieter nützt, und weg von einer gleichwertigen Alternative oder einer wichtigen Information.
-Erkennungsmerkmale (eines genügt): (1) eine Option ist ein Button, die andere nur ein Textlink; (2) nur eine Option ist farbig gefüllt; (3) eine Option ist mindestens doppelt so groß; (4) eine Option ist erst nach Scrollen oder auf einer zweiten Ebene erreichbar (z. B. keine kostenlose Ablehnung im ersten Cookie-Banner). Oder: Eine relevante Information (Kosten, Verlängerung, Ablehnen) ist klein, blass oder unauffällig platziert.
+Erkennungsmerkmale (eines genügt): (1) eine Option ist ein Button, die andere nur ein Textlink; (2) eine Option ist durch ihre Füllung deutlich stärker hervorgehoben als die andere (z. B. gelb oder dunkelgrau gefüllt gegenüber weiß oder ungefüllt); (3) eine Option ist mindestens doppelt so groß; (4) eine Option ist erst nach Scrollen oder auf einer zweiten Ebene erreichbar (z. B. keine kostenlose Ablehnung im ersten Cookie-Banner). Oder: Eine relevante Information (Kosten, Verlängerung, Ablehnen) ist klein, blass oder unauffällig platziert.
 Pay or OK (Zustimmen oder Abo statt Ablehnen): Merkmale 1–3 zwischen Zustimmen und Abo-Option prüfen; Merkmal 4 gilt, wenn eine kostenlose Ablehnung auf der ersten Ebene fehlt. Zusätzlich in der Begründung „Pay or OK“ vermerken.
 Kein Fall: normale visuelle Hierarchie, die nicht gegen das Interesse der Nutzer:innen wirkt (z. B. „Weiter“ stärker als „Zurück“); gleichwertig gestaltete Optionen.
 Grenzfall: Nur ein starker Kontrastunterschied (z. B. schwarz gegen hellgrau), sonst keines der Merkmale.
@@ -135,9 +137,10 @@ Ein Hinweis wird nur einem dieser drei Typen zugeordnet.
 
 REGELN
 - Melde nur, was im Material belegbar ist. Beleg = wörtlicher Text von der Seite oder eine präzise Beschreibung des Elements.
+- Gib bei jedem Befund und Hinweis unter "element_text" den sichtbaren Text des betroffenen Elements an: wörtlich, ohne Anführungszeichen, höchstens 80 Zeichen (z. B. die Beschriftung eines Buttons, eines Häkchens oder die Meldung selbst). Damit wird die Stelle auf der Seite gefunden. Hat das Element keinen Text, nimm den Text direkt daneben.
 - Im Zweifel als Grenzfall oder gar nicht melden. Lieber zu wenig als zu viel.
 - Pro Befund ein Hauptmechanismus und höchstens ein Nebenmechanismus, nur aus dieser Liste: ${MECHANISMEN.join(', ')}. Verwende die im Codebuch genannte Zuordnung.
-- Du siehst nur einen Bildschirmzustand (Screenshot = sichtbarer Bereich). Bewerte nichts, was nicht im Material ist.
+- Untersucht wird die ganze Seite eines Ablaufschritts. Der Screenshot zeigt nur den sichtbaren Bereich, der Seitentext die ganze Seite. Funde, die nur im Seitentext und nicht im Screenshot stehen, zählen ebenfalls; vermerke dann im Kontext „erst nach Scrollen sichtbar“. Bewerte nichts, was nicht im Material ist.
 - Anzeichen für Sneak into Basket, Hidden Costs oder Hidden Subscription nur unter "hinweise_mehrschritt" melden (siehe oben).
 - Andere Dark Patterns außerhalb dieser elf Typen nur kurz unter "weitere_beobachtungen" nennen, nicht als Befund.
 - Das Material enthält Befunde aus einer regelbasierten Vorprüfung (Nummern R1, R2, …). Bewerte jeden davon.
@@ -150,6 +153,7 @@ const ANTWORT_FORMAT = `{
     "status": "Befund | Grenzfall",
     "kontext": "z. B. Cookie-Banner, Checkout, Anmeldung, Produktseite",
     "beleg": "wörtlicher Text oder präzise Elementbeschreibung",
+    "element_text": "sichtbarer Text des Elements, wörtlich, max. 80 Zeichen",
     "designmerkmale": "Farbe, Größe, Formulierung, Platzierung …",
     "merkmale": ["erfüllte Erkennungsmerkmale aus dem Codebuch"],
     "mechanismus": "Hauptmechanismus aus der festen Liste",
@@ -162,6 +166,7 @@ const ANTWORT_FORMAT = `{
     "typ": "${MEHRSCHRITT_TYPEN.join(' | ')}",
     "kontext": "z. B. Warenkorb, Checkout, Tarifauswahl",
     "beleg": "wörtlicher Text oder präzise Elementbeschreibung",
+    "element_text": "sichtbarer Text des Elements, wörtlich, max. 80 Zeichen",
     "beobachtung": "was genau auffällt",
     "pruefen": "was die Forscherin in den anderen Schritten prüfen sollte"
   }],
@@ -210,7 +215,9 @@ function anonymisieren(text) {
   return text
     .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[E-Mail entfernt]')
     .replace(/(\+\d{1,3}[\s/-]?\d{1,5}|\(?0\d{2,5}\)?)[\s/-]?\d{3,}([\s-]?\d{2,})?/g, '[Telefonnummer entfernt]')
-    .replace(/(Weiter als|Fortfahren als|Continue as|Angemeldet als|Signed in as)\s+[^\s,.;]+(\s+[^\s,.;@]+)?/gi, '$1 [Name entfernt]');
+    .replace(/(Weiter als|Fortfahren als|Continue as|Angemeldet als|Signed in as)\s+[^\s,.;]+(\s+[^\s,.;@]+)?/gi, '$1 [Name entfernt]')
+    // Begrüßungen mit Namen, z. B. „Glückwunsch Anna,“ oder „Hallo, Anna“ (nur großgeschriebene Wörter)
+    .replace(/(Glückwunsch|Herzlichen Glückwunsch|Hallo|Hi|Hey|Willkommen zurück|Guten (?:Morgen|Tag|Abend)|Welcome back|Hello),?\s+[A-ZÄÖÜ][\wäöüß-]*/g, '$1 [Name entfernt]');
 }
 
 // ============================================================

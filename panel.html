@@ -3,12 +3,19 @@
   <head>
     <meta charset="utf-8">
     <title>Dark Pattern Scanner</title>
+    <style>
+      #ladeanzeige { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #2457c5; margin: 4px 0; }
+      #ladeanzeige[hidden] { display: none; }
+      .laderad { width: 12px; height: 12px; border: 2px solid #c9d8f5; border-top-color: #2457c5; border-radius: 50%; animation: drehen 0.8s linear infinite; }
+      @keyframes drehen { to { transform: rotate(360deg); } }
+    </style>
   </head>
   <body style="font-family: sans-serif; padding: 8px;">
     <h1 style="font-size: 16px;">Dark Pattern Scanner</h1>
     <button id="scanButton">Seite scannen</button>
     <button id="kiButton">KI-Analyse</button>
     <button id="screenshotButton">Screenshot sichern</button>
+    <button id="ganzeSeiteButton">Ganze Seite sichern</button>
     <label style="display: block; font-size: 12px; margin-top: 6px;">
       <input type="checkbox" id="screenshotHaken" checked> Screenshot an die KI mitsenden
     </label>
@@ -20,6 +27,14 @@
     <div id="befundListe"></div>
 
     <h2 style="font-size: 14px;">Befunde der KI</h2>
+    <!-- Ladeanzeige während der KI-Analyse: kleines Laderad mit Text -->
+    <div id="ladeanzeige" hidden>
+      <span class="laderad" aria-hidden="true"></span>
+      <span id="ladeText">KI-Analyse läuft …</span>
+    </div>
+      <div class="ladebalken"><div class="ladebalken-lauf"></div></div>
+      <div id="ladeSchritte" class="lade-schritte"></div>
+    </div>
     <p id="kiStatus" style="color: gray; font-size: 12px;"></p>
     <div id="kiListe"></div>
 

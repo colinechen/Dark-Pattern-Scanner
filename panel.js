@@ -20,6 +20,7 @@ let letzterScan = null; // Ergebnis des letzten Scans (wird für die KI gebrauch
 let regelKarten = []; // Karten der Regel-Befunde, damit die KI-Bewertung dort ergänzt werden kann
 let letzteKI = null; // Antwort der letzten KI-Analyse (für den Excel-Export)
 let letzterScreenshot = null; // Name und Adresse des zuletzt gesicherten Screenshots
+let letzterScreenshotGanz = null; // dasselbe für „Ganze Seite sichern“
 
 // ============================================================
 // Einstellungen: API-Key und Modell (nur in diesem Browser gespeichert)
@@ -107,7 +108,11 @@ async function scannen() {
   bannerHinweis.style.cssText = 'font-size:12px;color:gray;margin:0 0 8px;';
   bannerHinweis.textContent = `Cookie-Banner gefunden: ${scan.bannerGefunden ? 'ja' : 'nein'} · ${scan.befunde.length} Einträge`;
   befundListe.appendChild(bannerHinweis);
-  regelKarten = scan.befunde.map((befund, i) => befundKarteErstellen(befund, `R${i + 1}`, 'Regel'));
+  regelKarten = scan.befunde.map((befund, i) => {
+    const karte = befundKarteErstellen(befund, `R${i + 1}`, 'Regel');
+    if (befund.ziel) klickbarMachen(karte, { ziel: befund.ziel });
+    return karte;
+  });
   befundListe.append(...regelKarten);
 
   const anzahlButton = scan.elemente.filter((e) => e.wirktWie === 'Button').length;
@@ -123,6 +128,29 @@ async function scannen() {
 // ============================================================
 // Stufe 2: KI-Analyse
 // ============================================================
+// ============================================================
+// Ladeanzeige: kleines Laderad mit vergangenen Sekunden, solange die KI arbeitet
+// ============================================================
+const ladeanzeige = document.getElementById('ladeanzeige');
+const ladeText = document.getElementById('ladeText');
+let ladeUhr = null;
+
+function ladenStarten() {
+  ladeanzeige.hidden = false;
+  kiStatus.textContent = '';
+  const start = Date.now();
+  clearInterval(ladeUhr);
+  ladeText.textContent = 'KI-Analyse läuft … 0 s';
+  ladeUhr = setInterval(() => {
+    ladeText.textContent = `KI-Analyse läuft … ${Math.round((Date.now() - start) / 1000)} s`;
+  }, 1000);
+}
+
+function ladenBeenden() {
+  clearInterval(ladeUhr);
+  ladeanzeige.hidden = true;
+}
+
 kiButton.addEventListener('click', async () => {
   const { apiKey, modell } = await chrome.storage.local.get(['apiKey', 'modell']);
   if (!apiKey) {
@@ -133,11 +161,11 @@ kiButton.addEventListener('click', async () => {
 
   kiButton.disabled = true;
   scanButton.disabled = true;
+  ladenStarten();
   try {
     // 1. Ohne aktuellen Scan dieser Seite keine KI-Analyse: Die KI braucht die Regel-Befunde
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!letzterScan || letzterScan.url !== tab.url) {
-      kiStatus.textContent = 'Scanne die Seite zuerst …';
       await scannen();
     }
 
@@ -151,13 +179,15 @@ kiButton.addEventListener('click', async () => {
     }
 
     // 3. Anfrage an die KI
-    kiStatus.textContent = 'KI-Analyse läuft …';
     const antwort = await anfrageAnKI({ apiKey, modell, scan: letzterScan, screenshot });
+    ladenBeenden();
     kiErgebnisAnzeigen(antwort);
     letzteKI = antwort;
   } catch (fehler) {
+    ladenBeenden();
     kiStatus.textContent = 'KI-Analyse fehlgeschlagen: ' + fehler.message;
   } finally {
+    ladenBeenden();
     kiButton.disabled = false;
     scanButton.disabled = false;
   }
@@ -183,6 +213,123 @@ screenshotButton.addEventListener('click', async () => {
   screenshotButton.textContent = `Gesichert: ${name}`;
   setTimeout(() => (screenshotButton.textContent = 'Screenshot sichern'), 4000);
 });
+
+// ============================================================
+// Ganze Seite sichern: Seite stückweise herunterscrollen, jedes Stück aufnehmen
+// und die Stücke zu einem langen Bild zusammensetzen (nur zur Dokumentation)
+// ============================================================
+const ganzeSeiteButton = document.getElementById('ganzeSeiteButton');
+const MAX_BILDHOEHE = 30000; // Pixel – größere Bilder kann der Browser nicht mehr zeichnen
+
+ganzeSeiteButton.addEventListener('click', async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  ganzeSeiteButton.disabled = true;
+  ganzeSeiteButton.textContent = 'Seite wird aufgenommen …';
+  try {
+    // 1. Maße der Seite holen
+    const [{ result: masse }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const el = document.scrollingElement || document.documentElement;
+        return {
+          hoehe: Math.max(el.scrollHeight, document.body ? document.body.scrollHeight : 0),
+          sicht: innerHeight,
+          breite: innerWidth,
+          inhaltBreite: document.documentElement.clientWidth, // ohne Scrollbalken
+          start: scrollY
+        };
+      }
+    });
+
+    // 2. Stück für Stück scrollen und aufnehmen
+    const stuecke = [];
+    let ziel = 0;
+    let seitenHoehe = masse.hoehe;
+    for (let i = 0; i < 60; i++) {
+      const [{ result: position }] = await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        args: [ziel, i],
+        func: (y, nummer) => {
+          // Ab dem zweiten Stück feste Elemente (Kopfleiste, Cookie-Banner) ausblenden,
+          // sonst erscheinen sie auf jedem Stück erneut
+          if (nummer === 1) {
+            window.__dpVersteckt = [];
+            for (const el of document.querySelectorAll('body *')) {
+              const pos = getComputedStyle(el).position;
+              if (pos === 'fixed' || pos === 'sticky') {
+                window.__dpVersteckt.push([el, el.style.visibility]);
+                el.style.visibility = 'hidden';
+              }
+            }
+          }
+          window.scrollTo(0, y);
+          return scrollY;
+        }
+      });
+      // Warten: Chrome erlaubt nur etwa 2 Aufnahmen pro Sekunde, und Bilder sollen nachladen
+      await new Promise((fertig) => setTimeout(fertig, 650));
+      const bild = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+      stuecke.push({ bild, y: position });
+      if (position + masse.sicht >= seitenHoehe || position < ziel) break; // unten angekommen
+      ziel = position + masse.sicht;
+    }
+
+    // 3. Seite wiederherstellen: feste Elemente einblenden, zurückscrollen
+    await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      args: [masse.start],
+      func: (start) => {
+        for (const [el, alt] of window.__dpVersteckt || []) el.style.visibility = alt;
+        window.__dpVersteckt = [];
+        window.scrollTo(0, start);
+      }
+    });
+
+    // 4. Stücke zusammensetzen
+    const bilder = await Promise.all(stuecke.map((s) => bildLaden(s.bild)));
+    const massstab = bilder[0].width / masse.breite; // Bildschirm-Skalierung (z. B. 1,25)
+    const letztes = stuecke[stuecke.length - 1];
+    const gesamtHoehe = Math.min((letztes.y + masse.sicht) * massstab, MAX_BILDHOEHE);
+    const leinwand = document.createElement('canvas');
+    leinwand.width = Math.round(masse.inhaltBreite * massstab); // schneidet den Scrollbalken rechts ab
+    leinwand.height = Math.round(gesamtHoehe);
+    const stift = leinwand.getContext('2d');
+    bilder.forEach((bild, i) => stift.drawImage(bild, 0, Math.round(stuecke[i].y * massstab)));
+
+    // 5. Speichern
+    const name = dateiname(tab.url, '_ganze-Seite');
+    const link = document.createElement('a');
+    link.href = leinwand.toDataURL('image/jpeg', 0.85);
+    link.download = name;
+    link.click();
+    letzterScreenshotGanz = { name, url: tab.url };
+    ganzeSeiteButton.textContent = `Gesichert: ${name}` + (gesamtHoehe >= MAX_BILDHOEHE ? ' (gekürzt, Seite sehr lang)' : '');
+  } catch (fehler) {
+    ganzeSeiteButton.textContent = `Fehler: ${fehler.message}`;
+  }
+  setTimeout(() => {
+    ganzeSeiteButton.textContent = 'Ganze Seite sichern';
+    ganzeSeiteButton.disabled = false;
+  }, 5000);
+});
+
+function bildLaden(adresse) {
+  return new Promise((fertig, fehler) => {
+    const bild = new Image();
+    bild.onload = () => fertig(bild);
+    bild.onerror = fehler;
+    bild.src = adresse;
+  });
+}
+
+// Dateiname aus Adresse und Ortszeit, z. B. amazon.de_2026-12-08_1705.jpg
+function dateiname(adresse, zusatz = '') {
+  const jetzt = new Date();
+  const zwei = (zahl) => String(zahl).padStart(2, '0');
+  const zeitstempel = `${jetzt.getFullYear()}-${zwei(jetzt.getMonth() + 1)}-${zwei(jetzt.getDate())}_${zwei(jetzt.getHours())}${zwei(jetzt.getMinutes())}`;
+  const host = new URL(adresse).hostname.replace(/^www\./, '') || 'lokale-datei';
+  return `${host}_${zeitstempel}${zusatz}.jpg`;
+}
 
 // ============================================================
 // Für Excel kopieren: alle Befunde als fertige Tabellenzeilen in die Zwischenablage
@@ -216,7 +363,10 @@ function excelZeilen() {
   const uhrzeit = scan.zeit.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
   // Nur der Hauptteil der Adresse, z. B. „www.zalando.de“ → „zalando.de“
   const domain = new URL(scan.url).hostname.split('.').slice(-2).join('.');
-  const screenshot = letzterScreenshot && letzterScreenshot.url === scan.url ? letzterScreenshot.name : '';
+  const screenshot = [letzterScreenshot, letzterScreenshotGanz]
+    .filter((s) => s && s.url === scan.url)
+    .map((s) => s.name)
+    .join('; ');
   const modell = ki ? ki.modell : '';
   const prompt = ki ? `v${ki.promptVersion}` : ''; // „v“ davor, damit Excel „1.3“ nicht als Datum liest
 
@@ -291,6 +441,147 @@ async function inZwischenablage(text) {
   }
 }
 
+// ============================================================
+// Auf der Seite zeigen: Klick auf eine Karte scrollt zur Stelle und markiert sie
+// ============================================================
+
+// Macht eine Karte anklickbar. Regel-Befunde kennen ihr Element (ziel),
+// KI-Befunde werden über ihren Text gesucht (suchtexte).
+function klickbarMachen(karte, { ziel = null, suchtexte = [] }) {
+  if (!ziel && suchtexte.length === 0) return;
+  karte.style.cursor = 'pointer';
+  karte.title = 'Klicken, um die Stelle auf der Seite zu zeigen';
+  const rueckmeldung = document.createElement('div');
+  rueckmeldung.style.cssText = 'font-size:11px;color:gray;margin-top:6px;';
+  rueckmeldung.textContent = '↗ Klicken, um die Stelle auf der Seite zu zeigen';
+  karte.appendChild(rueckmeldung);
+
+  karte.addEventListener('click', async () => {
+    rueckmeldung.textContent = 'Suche …';
+    let gefunden = false;
+    try {
+      const antworten = await chrome.scripting.executeScript({
+        target: { tabId: letzterScan.tabId, allFrames: true },
+        func: stelleZeigen,
+        args: [ziel, suchtexte]
+      });
+      gefunden = antworten.some((a) => a.result === true);
+    } catch {
+      gefunden = false;
+    }
+    rueckmeldung.textContent = gefunden
+      ? '✓ Auf der Seite markiert'
+      : '✗ Stelle nicht gefunden (Seite verändert oder Text nicht wörtlich)';
+  });
+}
+
+// Welche Texte sollen für einen KI-Befund gesucht werden? Zuerst element_text,
+// dann wörtliche Zitate aus dem Beleg („…“), dann der Beleg selbst
+function suchtexteAus(befund) {
+  const texte = [];
+  if (befund.element_text) texte.push(befund.element_text);
+  for (const treffer of String(befund.beleg || '').matchAll(/[„"“]([^“"”]{3,})[“"”]/g)) texte.push(treffer[1]);
+  if (befund.beleg) {
+    // auch einfache Anführungszeichen ('…' oder ‚…‘)
+    for (const treffer of String(befund.beleg).matchAll(/['‚‘]([^'‘’]{2,})['‘’]/g)) texte.push(treffer[1]);
+    texte.push(befund.beleg);
+    // Beleg in Teile zerlegen: „nur für kurze Zeit. Preis 19,79 Euro …“ → „nur für kurze Zeit“
+    for (const teil of String(befund.beleg).split(/\. |\s\|\s|; |\(/)) {
+      if (teil.trim().length >= 4) texte.push(teil.trim());
+    }
+  }
+  return [...new Set(texte)];
+}
+
+// Diese Funktion läuft IN der Website (in jedem Frame), nicht im Panel
+function stelleZeigen(ziel, suchtexte) {
+  // Vorherige blaue Markierung entfernen
+  const alt = window.__dpKiMarke;
+  if (alt) {
+    alt.element.style.outline = alt.rahmen;
+    alt.element.style.outlineOffset = alt.abstand;
+    window.__dpKiMarke = null;
+  }
+
+  // 1. Regel-Befund: Element über seine Kennung finden
+  let element = ziel && window.__dpZiele ? window.__dpZiele[ziel] || null : null;
+
+  // 2. KI-Befund: das kleinste sichtbare Element suchen, das den Text enthält
+  const normal = (text) => String(text).replace(/\s+/g, ' ').trim().toLowerCase();
+
+  // Alle Elemente der Seite, auch in Shadow-DOMs (dort liegen oft Cookie-Banner)
+  function alleElemente(wurzel, liste = []) {
+    for (const el of wurzel.querySelectorAll('*')) {
+      if (['SCRIPT', 'STYLE', 'NOSCRIPT'].includes(el.tagName)) continue;
+      liste.push(el);
+      let schatten = el.shadowRoot;
+      try {
+        if (!schatten && chrome?.dom?.openOrClosedShadowRoot) schatten = chrome.dom.openOrClosedShadowRoot(el);
+      } catch {}
+      if (schatten) alleElemente(schatten, liste);
+    }
+    return liste;
+  }
+
+  // Aus einem Suchtext ein flexibles Suchmuster machen:
+  // Zahlen dürfen sich geändert haben (Timer: „5h 50m 11s“ → „5h 49m 02s“),
+  // Leerzeichen dürfen fehlen (Text aus mehreren Teilen zusammengesetzt)
+  function muster(text) {
+    const teile = text.split(/(\d+)/).map((teil) =>
+      /^\d+$/.test(teil) ? '\\d+' : teil.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s*')
+    );
+    return new RegExp(teile.join(''));
+  }
+
+  if (!element) {
+    const kandidaten = alleElemente(document.body);
+    for (const roh of suchtexte) {
+      const text = normal(roh).slice(0, 80);
+      if (text.length < 2) continue;
+      // Sehr kurze Texte (z. B. „OK“) müssen genau passen, sonst passt „ok“ auch zu „Look“
+      const passt =
+        text.length < 4 ? (inhalt) => inhalt === text : ((m) => (inhalt) => m.test(inhalt))(muster(text));
+      let bestes = null;
+      let bestesLaenge = Infinity;
+      for (const el of kandidaten) {
+        const inhalt = normal(el.textContent);
+        if (inhalt.length > 2000 || !passt(inhalt)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true })) continue;
+        if (inhalt.length < bestesLaenge) {
+          bestes = el;
+          bestesLaenge = inhalt.length;
+        }
+      }
+      if (bestes) {
+        element = bestes;
+        break;
+      }
+    }
+    // Gefundenes KI-Element blau umranden (bleibt bis zum nächsten Klick)
+    if (element) {
+      window.__dpKiMarke = { element, rahmen: element.style.outline, abstand: element.style.outlineOffset };
+      element.style.outline = '3px solid #2457c5';
+      element.style.outlineOffset = '2px';
+    }
+  }
+  if (!element) return false;
+
+  // Hinscrollen und dreimal kurz aufblinken lassen
+  element.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  const rahmen = element.style.outline;
+  let schritt = 0;
+  const blinken = setInterval(() => {
+    element.style.outline = schritt % 2 === 0 ? '3px solid transparent' : rahmen;
+    if (++schritt >= 6) {
+      clearInterval(blinken);
+      element.style.outline = rahmen;
+    }
+  }, 250);
+  return true;
+}
+
 // Blendet die Markierungen auf der Seite aus (false) oder wieder ein (true)
 async function markierungenZeigen(tabId, sichtbar) {
   await chrome.scripting
@@ -300,6 +591,13 @@ async function markierungenZeigen(tabId, sichtbar) {
         for (const m of window.__dpMarkierungen || []) {
           m.etikett.style.display = sichtbar ? '' : 'none';
           m.element.style.outline = sichtbar ? m.neuerRahmen : m.alterRahmen;
+        }
+        // blaue Markierung aus „Auf der Seite zeigen“ vor dem Screenshot für die KI entfernen
+        const blau = window.__dpKiMarke;
+        if (!sichtbar && blau) {
+          blau.element.style.outline = blau.rahmen;
+          blau.element.style.outlineOffset = blau.abstand;
+          window.__dpKiMarke = null;
         }
       },
       args: [sichtbar]
@@ -322,7 +620,11 @@ function kiErgebnisAnzeigen(antwort) {
   if (befunde.length === 0) {
     kiListe.textContent = 'Die KI hat keine Dark Patterns der elf Typen gefunden.';
   }
-  befunde.forEach((befund, i) => kiListe.appendChild(befundKarteErstellen(befund, `K${i + 1}`, 'KI')));
+  befunde.forEach((befund, i) => {
+    const karte = befundKarteErstellen(befund, `K${i + 1}`, 'KI');
+    klickbarMachen(karte, { suchtexte: suchtexteAus(befund) });
+    kiListe.appendChild(karte);
+  });
 
   // Bewertung der Regel-Befunde in die jeweilige Karte schreiben –
   // vorher alte Bewertungen aus einer früheren KI-Analyse entfernen
@@ -339,7 +641,11 @@ function kiErgebnisAnzeigen(antwort) {
   }
 
   // Hinweise auf Typen über mehrere Schritte (gelb) – keine Befunde, nur zum Nachprüfen
-  (ki.hinweise_mehrschritt || []).forEach((hinweis, i) => kiListe.appendChild(hinweisKarteErstellen(hinweis, `H${i + 1}`)));
+  (ki.hinweise_mehrschritt || []).forEach((hinweis, i) => {
+    const karte = hinweisKarteErstellen(hinweis, `H${i + 1}`);
+    klickbarMachen(karte, { suchtexte: suchtexteAus(hinweis) });
+    kiListe.appendChild(karte);
+  });
 
   // Weitere Beobachtungen und Grenzen der Analyse
   for (const [bezeichnung, text] of [
